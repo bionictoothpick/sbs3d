@@ -287,7 +287,7 @@ impl App {
                 st.src_size.0 * if self.s.half { 1 } else { 2 },
                 st.src_size.1,
                 if self.s.half { "HSBS" } else { "FSBS" },
-                st.provider,
+                if st.provider.starts_with("CPU - ") { "CPU (GPU unavailable - hover for why)" } else { st.provider.as_str() },
                 if self.s.paused { " · PAUSED" } else { "" }
             )
         } else {
@@ -299,7 +299,7 @@ impl App {
             .corner_radius(4.0)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(RichText::new(text).monospace());
+                ui.label(RichText::new(text).monospace()).on_hover_text(st.provider.clone());
             });
         ui.label(
             RichText::new("Keys in output window: +/- strength  [ ] convergence  H half  S swap  D depth  F fullscreen  P pause  Esc stop")

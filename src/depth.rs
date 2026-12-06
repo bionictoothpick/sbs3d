@@ -45,7 +45,7 @@ fn environment() -> Result<&'static ort::environment::Environment> {
 
 pub struct DepthModel {
     session: Session,
-    pub provider: &'static str,
+    pub provider: String,
     input: Vec<f32>,
 }
 
@@ -71,14 +71,15 @@ impl DepthModel {
         if !model.exists() {
             anyhow::bail!("{} is missing - keep it next to sbs3d.exe", model.display());
         }
+        let mut provider = "CPU".to_string();
         if use_gpu {
             match build_session(env, &model, true) {
-                Ok(session) => return Ok(Self { session, provider: "GPU (DirectML)", input: Vec::new() }),
-                Err(e) => eprintln!("[depth] DirectML unavailable ({e}); using CPU"),
+                Ok(session) => return Ok(Self { session, provider: "GPU (DirectML)".into(), input: Vec::new() }),
+                Err(e) => provider = format!("CPU - GPU unavailable: {e}"),
             }
         }
         let session = build_session(env, &model, false).map_err(|e| anyhow!("{e}")).context("loading depth model")?;
-        Ok(Self { session, provider: "CPU", input: Vec::new() })
+        Ok(Self { session, provider, input: Vec::new() })
     }
 
     /// Runs the model with the frame's long side scaled to `long_side`

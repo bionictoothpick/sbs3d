@@ -133,7 +133,7 @@ fn run(shared: &Shared, running: &AtomicBool, ctx: Option<&egui::Context>) -> an
         *model_guard = Some((initial.use_gpu, DepthModel::load(initial.use_gpu)?));
     }
     let model = &mut model_guard.as_mut().unwrap().1;
-    shared.stats.lock().provider = model.provider.to_string();
+    shared.stats.lock().provider = model.provider.clone();
 
     set_state("Opening source...");
     let slot = FrameSlot::new();
