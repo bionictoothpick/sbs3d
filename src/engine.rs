@@ -198,6 +198,9 @@ fn run(shared: &Shared, running: &AtomicBool, ctx: Option<&egui::Context>) -> an
             let raw = model.run(&frame, s.depth_size)?;
             let d = norm.process(raw, s.temporal, s.edge_fix);
             let t1 = Instant::now();
+            if shared.stats.lock().provider != model.provider {
+                shared.stats.lock().provider = model.provider.clone();
+            }
 
             let size = (frame.width, frame.height);
             *shared.output.lock() = Some(OutFrame { frame, depth: Arc::new(d) });

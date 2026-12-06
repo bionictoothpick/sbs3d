@@ -47,9 +47,22 @@ pub struct DepthModel {
     session: Session,
     pub provider: String,
     input: Vec<f32>,
+    model_path: PathBuf,
+    /// DirectML device that worked (None = CPU)
+    gpu: Option<Device>,
+    /// input dims the model leaves open: (index, symbol name)
+    free_dims: Vec<(usize, String)>,
+    /// size (h, w) the GPU session is locked to
+    fixed: Option<(usize, usize)>,
+    /// a different size the user has asked for, and for how many frames
+    pending: Option<((usize, usize), u32)>,
 }
 
-#[derive(Clone, Copy)]
+/// Frames a new size must stay the same before the GPU session is rebuilt
+/// for it (stops rebuilds while a slider is being dragged).
+const RELOCK_AFTER: u32 = 20;
+
+#[derive(Clone, Copy, PartialEq)]
 enum Device {
     /// let Windows pick the high-performance GPU (right choice on laptops / iGPU+dGPU PCs)
     BestGpu,
@@ -58,8 +71,18 @@ enum Device {
     Cpu,
 }
 
-fn build_session(env: &ort::environment::Environment, model: &PathBuf, dev: Device) -> ort::Result<Session> {
-    let mut b = Session::builder(env)?
+fn build_session(
+    env: &ort::environment::Environment,
+    model: &PathBuf,
+    dev: Device,
+    overrides: &[(String, i64)],
+) -> ort::Result<Session> {
+    let mut b = Session::builder(env)?;
+    // DirectML is much faster when every input dimension is known up front
+    for (name, size) in overrides {
+        b = b.with_dimension_override(name, *size)?;
+    }
+    let mut b = b
         .with_optimization_level(GraphOptimizationLevel::Level3)?
         // DirectML needs these two off
         .with_memory_pattern(false)?
@@ -91,14 +114,65 @@ impl DepthModel {
         let mut provider = "CPU".to_string();
         if use_gpu {
             for dev in [Device::BestGpu, Device::FirstGpu] {
-                match build_session(env, &model, dev) {
-                    Ok(session) => return Ok(Self { session, provider: "GPU (DirectML)".into(), input: Vec::new() }),
+                match build_session(env, &model, dev, &[]) {
+                    Ok(session) => {
+                        let free_dims = free_dims(&session);
+                        return Ok(Self {
+                            session,
+                            provider: "GPU (DirectML)".into(),
+                            input: Vec::new(),
+                            model_path: model,
+                            gpu: Some(dev),
+                            free_dims,
+                            fixed: None,
+                            pending: None,
+                        });
+                    }
                     Err(e) => provider = format!("CPU - GPU unavailable: {e}"),
                 }
             }
         }
-        let session = build_session(env, &model, Device::Cpu).map_err(|e| anyhow!("{e}")).context("loading depth model")?;
-        Ok(Self { session, provider, input: Vec::new() })
+        let session =
+            build_session(env, &model, Device::Cpu, &[]).map_err(|e| anyhow!("{e}")).context("loading depth model")?;
+        Ok(Self {
+            session,
+            provider,
+            input: Vec::new(),
+            model_path: model,
+            gpu: None,
+            free_dims: Vec::new(),
+            fixed: None,
+            pending: None,
+        })
+    }
+
+    /// Rebuild the GPU session with every input dimension fixed to `size`.
+    fn lock_size(&mut self, size: (usize, usize)) {
+        let (Some(dev), Ok(env)) = (self.gpu, environment()) else { return };
+        let overrides: Vec<(String, i64)> = self
+            .free_dims
+            .iter()
+            .filter_map(|(i, name)| {
+                let v = match i {
+                    0 => 1,
+                    2 => size.0 as i64,
+                    3 => size.1 as i64,
+                    _ => return None,
+                };
+                Some((name.clone(), v))
+            })
+            .collect();
+        match build_session(env, &self.model_path, dev, &overrides) {
+            Ok(s) => {
+                self.session = s;
+                self.fixed = Some(size);
+                self.provider = format!("GPU (DirectML) {}×{}", size.1, size.0);
+            }
+            Err(e) => {
+                eprintln!("[depth] fixed-size session failed ({e}); staying dynamic");
+                self.free_dims.clear();
+            }
+        }
     }
 
     /// Runs the model with the frame's long side scaled to `long_side`
@@ -108,6 +182,21 @@ impl DepthModel {
         let s = long / f.width.max(f.height) as f32;
         let mw = (((f.width as f32 * s) / 14.0).round() as usize).max(1) * 14;
         let mh = (((f.height as f32 * s) / 14.0).round() as usize).max(1) * 14;
+        let want = (mh, mw);
+
+        if self.gpu.is_some() && !self.free_dims.is_empty() && self.fixed != Some(want) {
+            let count = match self.pending {
+                Some((p, n)) if p == want => n + 1,
+                _ => 1,
+            };
+            self.pending = Some((want, count));
+            if self.fixed.is_none() || count >= RELOCK_AFTER {
+                self.pending = None;
+                self.lock_size(want);
+            }
+        }
+        // while a new size is settling, keep feeding the size the session is built for
+        let (mh, mw) = if self.free_dims.is_empty() { want } else { self.fixed.unwrap_or(want) };
         preprocess(f, mw, mh, &mut self.input);
 
         let tensor = Tensor::from_array(([1usize, 3, mh, mw], std::mem::take(&mut self.input)))
@@ -162,4 +251,18 @@ fn preprocess(f: &Frame, mw: usize, mh: usize, out: &mut Vec<f32>) {
                 br[x] = v[2];
             }
         });
+}
+
+/// Names of the model input's open dimensions (batch, height, width).
+fn free_dims(session: &Session) -> Vec<(usize, String)> {
+    let Some(input) = session.inputs().first() else { return Vec::new() };
+    match input.dtype() {
+        ort::value::ValueType::Tensor { shape, dimension_symbols, .. } => shape
+            .iter()
+            .enumerate()
+            .filter(|(i, d)| **d < 0 && !dimension_symbols[*i].is_empty())
+            .map(|(i, _)| (i, dimension_symbols[i].clone()))
+            .collect(),
+        _ => Vec::new(),
+    }
 }

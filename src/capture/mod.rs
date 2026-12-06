@@ -23,6 +23,8 @@ pub struct Frame {
 pub struct FrameSlot {
     inner: Mutex<(u64, Option<Arc<Frame>>)>,
     cv: Condvar,
+    /// a published frame hasn't been picked up yet
+    unread: AtomicBool,
 }
 
 impl FrameSlot {
@@ -34,7 +36,15 @@ impl FrameSlot {
         let mut g = self.inner.lock();
         g.0 += 1;
         g.1 = Some(Arc::new(f));
+        self.unread.store(true, Ordering::Release);
         self.cv.notify_all();
+    }
+
+    #[cfg_attr(not(windows), allow(dead_code))]
+    /// True while the engine hasn't taken the last frame yet. Screen capture
+    /// skips its (expensive) GPU read-back until the engine is ready.
+    pub fn busy(&self) -> bool {
+        self.unread.load(Ordering::Acquire)
     }
 
     /// Wait for a frame newer than `seen` (up to `timeout`).
@@ -44,6 +54,7 @@ impl FrameSlot {
             self.cv.wait_for(&mut g, timeout);
         }
         if g.0 > seen {
+            self.unread.store(false, Ordering::Release);
             g.1.clone().map(|f| (g.0, f))
         } else {
             None
