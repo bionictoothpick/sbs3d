@@ -49,17 +49,34 @@ pub struct DepthModel {
     input: Vec<f32>,
 }
 
-fn build_session(env: &ort::environment::Environment, model: &PathBuf, gpu: bool) -> ort::Result<Session> {
+#[derive(Clone, Copy)]
+enum Device {
+    /// let Windows pick the high-performance GPU (right choice on laptops / iGPU+dGPU PCs)
+    BestGpu,
+    /// adapter 0, for older drivers
+    FirstGpu,
+    Cpu,
+}
+
+fn build_session(env: &ort::environment::Environment, model: &PathBuf, dev: Device) -> ort::Result<Session> {
     let mut b = Session::builder(env)?
         .with_optimization_level(GraphOptimizationLevel::Level3)?
         // DirectML needs these two off
         .with_memory_pattern(false)?
         .with_parallel_execution(false)?;
-    if gpu {
-        b = b.with_execution_providers([ort::ep::DirectML::default()
-            .with_device_id(0)
-            .build()
-            .error_on_failure()])?;
+    use ort::ep::directml::{DeviceFilter, PerformancePreference};
+    match dev {
+        Device::BestGpu => {
+            b = b.with_execution_providers([ort::ep::DirectML::default()
+                .with_device_filter(DeviceFilter::Gpu)
+                .with_performance_preference(PerformancePreference::HighPerformance)
+                .build()
+                .error_on_failure()])?;
+        }
+        Device::FirstGpu => {
+            b = b.with_execution_providers([ort::ep::DirectML::default().with_device_id(0).build().error_on_failure()])?;
+        }
+        Device::Cpu => {}
     }
     b.commit_from_file(model)
 }
@@ -73,12 +90,14 @@ impl DepthModel {
         }
         let mut provider = "CPU".to_string();
         if use_gpu {
-            match build_session(env, &model, true) {
-                Ok(session) => return Ok(Self { session, provider: "GPU (DirectML)".into(), input: Vec::new() }),
-                Err(e) => provider = format!("CPU - GPU unavailable: {e}"),
+            for dev in [Device::BestGpu, Device::FirstGpu] {
+                match build_session(env, &model, dev) {
+                    Ok(session) => return Ok(Self { session, provider: "GPU (DirectML)".into(), input: Vec::new() }),
+                    Err(e) => provider = format!("CPU - GPU unavailable: {e}"),
+                }
             }
         }
-        let session = build_session(env, &model, false).map_err(|e| anyhow!("{e}")).context("loading depth model")?;
+        let session = build_session(env, &model, Device::Cpu).map_err(|e| anyhow!("{e}")).context("loading depth model")?;
         Ok(Self { session, provider, input: Vec::new() })
     }
 
