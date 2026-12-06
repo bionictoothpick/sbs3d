@@ -1,0 +1,6 @@
+/target
+settings.json
+*.onnx
+*.dll
+python/.venv
+python/__pycache__

@@ -1,0 +1,73 @@
+name: Build Windows app
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  ORT_VERSION: "1.24.4"      # Microsoft.ML.OnnxRuntime.DirectML
+  DML_VERSION: "1.15.4"      # Microsoft.AI.DirectML
+  MODEL_URL: https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model.onnx
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Unit tests
+        run: cargo test --release
+
+      - name: Build sbs3d.exe
+        run: cargo build --release
+
+      - name: Gather runtime, DirectML and model
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Invoke-WebRequest "https://www.nuget.org/api/v2/package/Microsoft.ML.OnnxRuntime.DirectML/$env:ORT_VERSION" -OutFile ort.zip
+          Expand-Archive ort.zip ort
+          Get-ChildItem ort -Recurse -Filter onnxruntime.dll | Where-Object { $_.FullName -match 'win-x64' } | Select-Object -First 1 | Copy-Item -Destination dist
+          Invoke-WebRequest "https://www.nuget.org/api/v2/package/Microsoft.AI.DirectML/$env:DML_VERSION" -OutFile dml.zip
+          Expand-Archive dml.zip dml
+          Get-ChildItem dml -Recurse -Filter DirectML.dll | Where-Object { $_.FullName -match 'x64-win' } | Select-Object -First 1 | Copy-Item -Destination dist
+          Invoke-WebRequest $env:MODEL_URL -OutFile dist/depth_anything_v2_small.onnx
+          Copy-Item target/release/sbs3d.exe dist/
+          Copy-Item README.md dist/
+          Get-ChildItem dist | Format-Table Name, Length
+
+      - name: Self-test the packaged app
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath dist/sbs3d.exe -ArgumentList "--selftest" -WorkingDirectory dist -Wait -PassThru
+          if (Test-Path dist/selftest.log) { Get-Content dist/selftest.log; Remove-Item dist/selftest.log }
+          if ($p.ExitCode -ne 0) { throw "self-test failed (exit $($p.ExitCode))" }
+
+      - name: Zip
+        shell: pwsh
+        run: Compress-Archive -Path dist/* -DestinationPath sbs3d-windows-x64.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sbs3d-windows-x64
+          path: dist/
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: sbs3d build ${{ github.run_number }}
+          make_latest: true
+          files: sbs3d-windows-x64.zip
+          body: |
+            Download **sbs3d-windows-x64.zip**, unzip it anywhere (e.g. `C:\ai\sbs3d`) and run `sbs3d.exe`.
+            Keep all the files together. Nothing to install.

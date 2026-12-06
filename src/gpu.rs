@@ -1,0 +1,308 @@
+//! GPU side-by-side renderer: a WGSL shader draws the stereo pair straight
+//! into the output window from two textures (the source frame and the depth
+//! map), so no SBS image is ever built on the CPU.
+
+use crate::capture::Frame;
+use crate::stereo::DepthMap;
+use eframe::egui;
+use eframe::egui_wgpu::{self, wgpu};
+use std::sync::Arc;
+
+const SHADER: &str = r#"
+struct Params {
+    strength: f32,      // total parallax as fraction of width
+    convergence: f32,   // depth on the screen plane
+    swap: f32,
+    show_depth: f32,
+    depth_size: vec2<f32>,
+    _pad: vec2<f32>,
+};
+
+@group(0) @binding(0) var src_tex: texture_2d<f32>;
+@group(0) @binding(1) var depth_tex: texture_2d<f32>;
+@group(0) @binding(2) var src_smp: sampler;
+@group(0) @binding(3) var<uniform> P: Params;
+
+struct VsOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs(@builtin(vertex_index) i: u32) -> VsOut {
+    // one triangle covering the viewport
+    let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
+    var o: VsOut;
+    o.pos = vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
+    o.uv = vec2<f32>(p.x, 1.0 - p.y);
+    return o;
+}
+
+fn depth_at(uv: vec2<f32>) -> f32 {
+    // manual bilinear (R32Float isn't filterable everywhere)
+    let sz = P.depth_size;
+    let f = clamp(uv * sz - 0.5, vec2<f32>(0.0), sz - 1.0);
+    let i0 = vec2<i32>(floor(f));
+    let i1 = min(i0 + vec2<i32>(1), vec2<i32>(sz) - 1);
+    let t = f - floor(f);
+    let a = textureLoad(depth_tex, vec2<i32>(i0.x, i0.y), 0).r;
+    let b = textureLoad(depth_tex, vec2<i32>(i1.x, i0.y), 0).r;
+    let c = textureLoad(depth_tex, vec2<i32>(i0.x, i1.y), 0).r;
+    let d = textureLoad(depth_tex, vec2<i32>(i1.x, i1.y), 0).r;
+    return mix(mix(a, b, t.x), mix(c, d, t.x), t.y);
+}
+
+@fragment
+fn fs(in: VsOut) -> @location(0) vec4<f32> {
+    let right_half = in.uv.x >= 0.5;
+    let x = fract(in.uv.x * 2.0);           // position inside this eye's image
+    let uv = vec2<f32>(x, in.uv.y);
+    let d = depth_at(uv);
+    if (P.show_depth > 0.5) {
+        return vec4<f32>(d, d, d, 1.0);
+    }
+    // near content shifts right in the left eye, left in the right eye
+    var is_right = right_half;
+    if (P.swap > 0.5) { is_right = !is_right; }
+    let shift = (d - P.convergence) * P.strength * 0.5;
+    let sx = select(x - shift, x + shift, is_right);
+    let c = textureSampleLevel(src_tex, src_smp, vec2<f32>(clamp(sx, 0.0, 1.0), in.uv.y), 0.0);
+    return vec4<f32>(c.rgb, 1.0);
+}
+"#;
+
+pub struct GpuStereo {
+    pipeline: wgpu::RenderPipeline,
+    layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    uniform: wgpu::Buffer,
+    src: Option<(wgpu::Texture, [u32; 2])>,
+    depth: Option<(wgpu::Texture, [u32; 2])>,
+    bind_group: Option<wgpu::BindGroup>,
+}
+
+/// Call once at start-up. Returns false if the wgpu renderer isn't active.
+pub fn init(cc: &eframe::CreationContext<'_>) -> bool {
+    let Some(rs) = cc.wgpu_render_state.as_ref() else { return false };
+    let device = &rs.device;
+
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("sbs3d"),
+        source: wgpu::ShaderSource::Wgsl(SHADER.into()),
+    });
+    let tex_entry = |binding, filterable| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable },
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    };
+    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("sbs3d"),
+        entries: &[
+            tex_entry(0, true),
+            tex_entry(1, false),
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 3,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+        ],
+    });
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("sbs3d"),
+        bind_group_layouts: &[Some(&layout)],
+        ..Default::default()
+    });
+    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("sbs3d"),
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: &module,
+            entry_point: Some("vs"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some("fs"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: rs.target_format,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    });
+    let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some("sbs3d"),
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        address_mode_u: wgpu::AddressMode::ClampToEdge,
+        address_mode_v: wgpu::AddressMode::ClampToEdge,
+        ..Default::default()
+    });
+    let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("sbs3d"),
+        size: 32,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    rs.renderer.write().callback_resources.insert(GpuStereo {
+        pipeline,
+        layout,
+        sampler,
+        uniform,
+        src: None,
+        depth: None,
+        bind_group: None,
+    });
+    true
+}
+
+#[derive(Clone, Copy)]
+pub struct Params {
+    pub strength: f32,
+    pub convergence: f32,
+    pub swap: bool,
+    pub show_depth: bool,
+}
+
+/// One draw of the stereo pair. `upload` carries a new frame when there is one.
+pub struct StereoCallback {
+    pub upload: Option<(Arc<Frame>, Arc<DepthMap>)>,
+    pub params: Params,
+}
+
+fn ensure_texture(
+    device: &wgpu::Device,
+    slot: &mut Option<(wgpu::Texture, [u32; 2])>,
+    size: [u32; 2],
+    format: wgpu::TextureFormat,
+) -> bool {
+    if slot.as_ref().is_some_and(|(_, s)| *s == size) {
+        return false;
+    }
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("sbs3d"),
+        size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    *slot = Some((tex, size));
+    true
+}
+
+fn write(queue: &wgpu::Queue, tex: &wgpu::Texture, data: &[u8], size: [u32; 2], bpp: u32) {
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: tex,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        data,
+        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(size[0] * bpp), rows_per_image: Some(size[1]) },
+        wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+    );
+}
+
+impl egui_wgpu::CallbackTrait for StereoCallback {
+    fn prepare(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        _screen: &egui_wgpu::ScreenDescriptor,
+        _encoder: &mut wgpu::CommandEncoder,
+        res: &mut egui_wgpu::CallbackResources,
+    ) -> Vec<wgpu::CommandBuffer> {
+        let Some(g) = res.get_mut::<GpuStereo>() else { return Vec::new() };
+
+        if let Some((frame, depth)) = &self.upload {
+            let ss = [frame.width as u32, frame.height as u32];
+            let ds = [depth.width as u32, depth.height as u32];
+            let mut changed = ensure_texture(device, &mut g.src, ss, wgpu::TextureFormat::Rgba8Unorm);
+            changed |= ensure_texture(device, &mut g.depth, ds, wgpu::TextureFormat::R32Float);
+            write(queue, &g.src.as_ref().unwrap().0, &frame.rgba, ss, 4);
+            let bytes: Vec<u8> = depth.data.iter().flat_map(|v| v.to_ne_bytes()).collect();
+            write(queue, &g.depth.as_ref().unwrap().0, &bytes, ds, 4);
+            if changed || g.bind_group.is_none() {
+                let sv = g.src.as_ref().unwrap().0.create_view(&Default::default());
+                let dv = g.depth.as_ref().unwrap().0.create_view(&Default::default());
+                g.bind_group = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("sbs3d"),
+                    layout: &g.layout,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&sv) },
+                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&dv) },
+                        wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&g.sampler) },
+                        wgpu::BindGroupEntry { binding: 3, resource: g.uniform.as_entire_binding() },
+                    ],
+                }));
+            }
+        }
+
+        let ds = g.depth.as_ref().map_or([1, 1], |d| d.1);
+        let p = self.params;
+        let u: [f32; 8] = [
+            p.strength,
+            p.convergence,
+            p.swap as u8 as f32,
+            p.show_depth as u8 as f32,
+            ds[0] as f32,
+            ds[1] as f32,
+            0.0,
+            0.0,
+        ];
+        let bytes: Vec<u8> = u.iter().flat_map(|v| v.to_ne_bytes()).collect();
+        queue.write_buffer(&g.uniform, 0, &bytes);
+        Vec::new()
+    }
+
+    fn paint(
+        &self,
+        _info: egui::PaintCallbackInfo,
+        pass: &mut wgpu::RenderPass<'static>,
+        res: &egui_wgpu::CallbackResources,
+    ) {
+        let Some(g) = res.get::<GpuStereo>() else { return };
+        let Some(bg) = &g.bind_group else { return };
+        pass.set_pipeline(&g.pipeline);
+        pass.set_bind_group(0, bg, &[]);
+        pass.draw(0..3, 0..1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn shader_is_valid_wgsl() {
+        let module = naga::front::wgsl::parse_str(super::SHADER).expect("parse");
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
+            .validate(&module)
+            .expect("validate");
+    }
+}

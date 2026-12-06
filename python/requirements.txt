@@ -1,0 +1,6 @@
+transformers>=4.45
+opencv-python
+numpy
+dxcam
+mss
+pyvirtualcam
