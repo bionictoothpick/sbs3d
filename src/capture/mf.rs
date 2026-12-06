@@ -164,13 +164,17 @@ unsafe fn pick_webcam_mode(reader: &IMFSourceReader, stream: u32) {
     }
 }
 
+/// Turns a Windows error into "what: message".
+fn e(what: &'static str) -> impl Fn(windows::core::Error) -> String {
+    move |err| format!("{what}: {}", err.message())
+}
+
 unsafe fn reader_loop(
     target: &Target,
     slot: &FrameSlot,
     running: &AtomicBool,
     ready: &mpsc::Sender<Result<(), String>>,
 ) -> Result<(), String> {
-    let e = |what: &str| move |err: windows::core::Error| format!("{what}: {}", err.message());
     let attrs = attributes(2).map_err(e("Media Foundation"))?;
     attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1).map_err(e("attributes"))?;
     attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1).map_err(e("attributes"))?;
