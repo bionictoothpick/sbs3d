@@ -41,9 +41,6 @@ impl GraphicsCaptureApiHandler for Handler {
     }
 
     fn on_frame_arrived(&mut self, frame: &mut WgcFrame, _c: InternalCaptureControl) -> Result<(), Self::Error> {
-        if self.slot.busy() {
-            return Ok(()); // engine still working on the previous frame
-        }
         let fb = if self.is_window {
             match frame.buffer_without_title_bar() {
                 Ok(b) => b,

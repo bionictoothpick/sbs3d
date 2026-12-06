@@ -22,6 +22,8 @@ pub struct OutFrame {
 pub struct Stats {
     pub state: String,
     pub fps: f32,
+    /// new frames per second coming from the source
+    pub src_fps: f32,
     pub depth_ms: f32,
     pub src_size: (usize, usize),
     pub provider: String,
@@ -148,6 +150,7 @@ fn run(shared: &Shared, running: &AtomicBool, ctx: Option<&egui::Context>) -> an
     let mut frames = 0u32;
     let mut t_fps = Instant::now();
     let mut started = false;
+    let mut seen_at_fps = 0u64;
 
     let result = (|| -> anyhow::Result<()> {
         while running.load(Ordering::Relaxed) {
@@ -218,6 +221,8 @@ fn run(shared: &Shared, running: &AtomicBool, ctx: Option<&egui::Context>) -> an
             let el = t_fps.elapsed().as_secs_f32();
             if el >= 0.5 {
                 st.fps = frames as f32 / el;
+                st.src_fps = (seen - seen_at_fps) as f32 / el;
+                seen_at_fps = seen;
                 frames = 0;
                 t_fps = Instant::now();
             }

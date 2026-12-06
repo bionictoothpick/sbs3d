@@ -281,8 +281,9 @@ impl App {
         } else if running && st.state == "Running" {
             let lim = if self.s.fps_limit > 0 { format!(" / {}", self.s.fps_limit) } else { String::new() };
             format!(
-                "{:.1}{lim} fps · depth {:.1} ms · {}×{} {} · {}{}",
+                "{:.1}{lim} fps (source {:.0}) · depth {:.1} ms · {}×{} {} · {}{}",
                 st.fps,
+                st.src_fps,
                 st.depth_ms,
                 st.src_size.0 * if self.s.half { 1 } else { 2 },
                 st.src_size.1,
