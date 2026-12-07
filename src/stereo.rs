@@ -65,6 +65,8 @@ pub struct StereoParams {
     pub swap: bool,
     pub show_depth: bool,
     pub anaglyph: u8,
+    /// 3D off: output the picture as-is
+    pub mono: bool,
 }
 
 /// Keeps depth stable from frame to frame.
@@ -173,6 +175,10 @@ pub fn render(
     depth: &DepthMap,
     p: &StereoParams,
 ) -> (usize, usize, Vec<Color32>) {
+    if p.mono {
+        let px = rgba.chunks_exact(4).take(w * h).map(|c| Color32::from_rgb(c[0], c[1], c[2])).collect();
+        return (w, h, px);
+    }
     let ana = p.anaglyph > 0 && !p.show_depth;
     let eye_w = if p.half { w / 2 } else { w };
     let out_w = if ana { w } else { eye_w * 2 };
@@ -283,7 +289,7 @@ mod tests {
                 d.data[y * w + x] = 1.0;
             }
         }
-        let p = StereoParams { strength: 0.06, convergence: 0.0, half: false, swap: false, show_depth: false, anaglyph: 0 };
+        let p = StereoParams { strength: 0.06, convergence: 0.0, half: false, swap: false, show_depth: false, anaglyph: 0, mono: false };
         let (ow, oh, out) = render(&img, w, h, &d, &p);
         assert_eq!((ow, oh), (400, 120));
         let row = &out[60 * ow..61 * ow];
@@ -299,7 +305,7 @@ mod tests {
         let (w, h) = (200, 50);
         let img = stripes(w, h);
         let d = DepthMap { width: 20, height: 10, data: vec![0.5; 200] };
-        let p = StereoParams { strength: 0.03, convergence: 0.5, half: true, swap: true, show_depth: false, anaglyph: 0 };
+        let p = StereoParams { strength: 0.03, convergence: 0.5, half: true, swap: true, show_depth: false, anaglyph: 0, mono: false };
         let (ow, oh, out) = render(&img, w, h, &d, &p);
         assert_eq!((ow, oh, out.len()), (200, 50, 200 * 50));
     }
@@ -309,7 +315,7 @@ mod tests {
         let (w, h) = (200, 50);
         let img = vec![255u8; w * h * 4]; // white
         let d = DepthMap { width: 20, height: 10, data: vec![0.5; 200] };
-        let p = StereoParams { strength: 0.03, convergence: 0.5, half: false, swap: false, show_depth: false, anaglyph: 1 };
+        let p = StereoParams { strength: 0.03, convergence: 0.5, half: false, swap: false, show_depth: false, anaglyph: 1, mono: false };
         let (ow, oh, out) = render(&img, w, h, &d, &p);
         assert_eq!((ow, oh), (200, 50));
         // white through red/cyan Dubois stays close to white-ish, never black
@@ -344,7 +350,7 @@ mod bench {
         let img = vec![128u8; w * h * 4];
         let mut n = DepthNormalizer::default();
         let raw = DepthMap { width: 518, height: 294, data: (0..518 * 294).map(|i| (i % 97) as f32).collect() };
-        let p = StereoParams { strength: 0.035, convergence: 0.35, half: false, swap: false, show_depth: false, anaglyph: 0 };
+        let p = StereoParams { strength: 0.035, convergence: 0.35, half: false, swap: false, show_depth: false, anaglyph: 0, mono: false };
         for _ in 0..3 {
             let t = std::time::Instant::now();
             let d = n.process(raw.clone(), 0.3, true);

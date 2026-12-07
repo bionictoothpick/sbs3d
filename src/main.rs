@@ -170,27 +170,34 @@ impl App {
         });
 
         section(ui, "3D", |ui| {
-            slider(ui, "Depth strength", &mut self.s.strength, 0.0..=0.10, 3, None);
-            slider(
-                ui,
-                "Convergence",
-                &mut self.s.convergence,
-                0.0..=1.0,
-                2,
-                Some("0 = everything pops out · 1 = everything behind the screen"),
-            );
-            slider(
-                ui,
-                "Smoothing",
-                &mut self.s.temporal,
-                0.0..=0.9,
-                2,
-                Some("less flicker  ↔  less ghosting on fast motion"),
-            );
-            ui.checkbox(&mut self.s.edge_fix, "Clean object edges");
+            ui.checkbox(&mut self.s.stereo, RichText::new("3D on").strong())
+                .on_hover_text("Off = effects only. The depth model then isn't loaded or run (unless depth outlines are on).");
+            ui.add_enabled_ui(self.s.stereo, |ui| {
+                slider(ui, "Depth strength", &mut self.s.strength, 0.0..=0.10, 3, None);
+                slider(
+                    ui,
+                    "Convergence",
+                    &mut self.s.convergence,
+                    0.0..=1.0,
+                    2,
+                    Some("0 = everything pops out · 1 = everything behind the screen"),
+                );
+                slider(
+                    ui,
+                    "Smoothing",
+                    &mut self.s.temporal,
+                    0.0..=0.9,
+                    2,
+                    Some("less flicker  ↔  less ghosting on fast motion"),
+                );
+                ui.checkbox(&mut self.s.edge_fix, "Clean object edges");
+            });
         });
 
         section(ui, "Depth model", |ui| {
+            if !self.s.needs_depth() {
+                ui.label(RichText::new("Not running - nothing is using depth right now.").weak().small());
+            }
             ui.horizontal(|ui| {
                 ui.label("Detail");
                 let mut v = self.s.depth_size as f32;
@@ -202,29 +209,34 @@ impl App {
         });
 
         section(ui, "Output", |ui| {
-            ui.horizontal(|ui| {
-                ui.label("Mode");
-                egui::ComboBox::from_id_salt("mode")
-                    .selected_text(stereo::ANAGLYPH_NAMES[self.s.anaglyph.min(3) as usize])
-                    .width(200.0)
-                    .show_ui(ui, |ui| {
-                        for (i, name) in stereo::ANAGLYPH_NAMES.iter().enumerate() {
-                            ui.selectable_value(&mut self.s.anaglyph, i as u8, *name);
-                        }
-                    });
+            ui.add_enabled_ui(self.s.stereo, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("3D mode");
+                    egui::ComboBox::from_id_salt("mode")
+                        .selected_text(stereo::ANAGLYPH_NAMES[self.s.anaglyph.min(3) as usize])
+                        .width(200.0)
+                        .show_ui(ui, |ui| {
+                            for (i, name) in stereo::ANAGLYPH_NAMES.iter().enumerate() {
+                                ui.selectable_value(&mut self.s.anaglyph, i as u8, *name);
+                            }
+                        });
+                });
+                if self.s.anaglyph > 0 && self.s.stereo {
+                    ui.label(
+                        RichText::new("Colour-filter glasses: left lens = first colour. Wrong way round? Tick Swap eyes.")
+                            .weak()
+                            .small(),
+                    );
+                }
             });
-            if self.s.anaglyph > 0 {
-                ui.label(
-                    RichText::new("Colour-filter glasses: left lens = first colour. Wrong way round? Tick Swap eyes.")
-                        .weak()
-                        .small(),
-                );
-            }
             egui::Grid::new("out").num_columns(2).spacing([24.0, 4.0]).show(ui, |ui| {
-                ui.add_enabled(self.s.anaglyph == 0, egui::Checkbox::new(&mut self.s.half, "Half SBS (3D TVs)"));
-                ui.checkbox(&mut self.s.swap, "Swap eyes (cross-eye)");
+                ui.add_enabled(
+                    self.s.stereo && self.s.anaglyph == 0,
+                    egui::Checkbox::new(&mut self.s.half, "Half SBS (3D TVs)"),
+                );
+                ui.add_enabled(self.s.stereo, egui::Checkbox::new(&mut self.s.swap, "Swap eyes (cross-eye)"));
                 ui.end_row();
-                ui.checkbox(&mut self.s.show_depth, "Show depth map");
+                ui.add_enabled(self.s.stereo, egui::Checkbox::new(&mut self.s.show_depth, "Show depth map"));
                 ui.checkbox(&mut self.s.fullscreen, "Fullscreen");
                 ui.end_row();
                 ui.checkbox(&mut self.s.hud, "HUD on output");
@@ -232,26 +244,35 @@ impl App {
             });
         });
 
-        section(ui, "Cartoon", |ui| {
-            ui.checkbox(&mut self.s.cartoon, "Cartoon look");
-            ui.add_enabled_ui(self.s.cartoon, |ui| {
+        section(ui, "Effects", |ui| {
+            ui.checkbox(&mut self.s.fx, RichText::new("Effects on").strong());
+            ui.add_enabled_ui(self.s.fx && self.gpu_ok, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.label("Presets");
-                    let current = self.s.cartoon_preset();
-                    for (i, (name, ..)) in settings::CARTOON_PRESETS.iter().enumerate() {
-                        if ui.selectable_label(current == Some(i), *name).clicked() {
-                            self.s.apply_cartoon_preset(i);
+                    let current = self.s.matching_fx_preset();
+                    for (i, p) in settings::FX_PRESETS.iter().enumerate() {
+                        if ui.selectable_label(current == Some(i), p.name).clicked() {
+                            self.s.apply_fx_preset(i);
                         }
                     }
                 });
+                slider(ui, "Brush strokes", &mut self.s.fx_brush, 0.0..=8.0, 1, None);
                 ui.horizontal(|ui| {
                     ui.add_sized([110.0, 18.0], egui::Label::new("Colour bands"));
-                    ui.add(egui::Slider::new(&mut self.s.cartoon_bands, 2..=16));
+                    ui.add(egui::Slider::new(&mut self.s.fx_bands, 0..=16));
                 });
-                slider(ui, "Outline thickness", &mut self.s.cartoon_outline, 0.0..=4.0, 1, None);
-                slider(ui, "Smoothing", &mut self.s.cartoon_smooth, 0.0..=1.0, 2, None);
-                slider(ui, "Colour boost", &mut self.s.cartoon_boost, 0.5..=2.0, 2, None);
-                ui.label(RichText::new("Fewer bands = flatter, bolder colours · 0 thickness = no outlines").weak().small());
+                slider(ui, "Ink lines", &mut self.s.fx_lines, 0.0..=3.0, 2, None);
+                slider(ui, "Colour", &mut self.s.fx_colour, 0.0..=2.0, 2, None);
+                slider(ui, "Colour fill", &mut self.s.fx_fill, 0.0..=1.0, 2, None);
+                slider(ui, "Halftone dots", &mut self.s.fx_halftone, 0.0..=1.0, 2, None);
+                slider(ui, "Paper", &mut self.s.fx_paper, 0.0..=1.0, 2, None);
+                ui.label(
+                    RichText::new("0 turns a stage off completely · Colour 0 = black & white · Fill 0 = lines only")
+                        .weak()
+                        .small(),
+                );
+                ui.checkbox(&mut self.s.fx_depth_lines, "Depth outlines (object edges from the depth model)");
+                ui.checkbox(&mut self.s.fx_half_res, "Half resolution (much faster for big brushes)");
             });
             if !self.gpu_ok {
                 ui.label(RichText::new("Needs the GPU renderer - not available on this PC").weak().small());
@@ -328,7 +349,7 @@ impl App {
                 st.fps,
                 st.src_fps,
                 st.depth_ms,
-                st.src_size.0 * if self.s.half || self.s.anaglyph > 0 { 1 } else { 2 },
+                st.src_size.0 * if !self.s.stereo || self.s.half || self.s.anaglyph > 0 { 1 } else { 2 },
                 st.src_size.1,
                 mode_tag(&self.s),
                 if st.provider.starts_with("CPU - ") { "CPU (GPU unavailable - hover for why)" } else { st.provider.as_str() },
@@ -346,7 +367,7 @@ impl App {
                 ui.label(RichText::new(text).monospace()).on_hover_text(st.provider.clone());
             });
         ui.label(
-            RichText::new("Keys in output window: +/- strength  [ ] convergence  A anaglyph  C cartoon  H half  S swap  D depth  F fullscreen  P pause  Esc stop")
+            RichText::new("Keys in output window: +/- strength  [ ] convergence  T 3D on/off  C effects  A anaglyph  H half  S swap  D depth  F fullscreen  P pause  Esc stop")
                 .weak()
                 .small(),
         );
@@ -360,12 +381,12 @@ impl App {
         }
         let Some(cur) = &self.current else { return };
         let (fw, fh) = (cur.frame.width, cur.frame.height);
-        let single = self.s.half || (self.s.anaglyph > 0 && !self.s.show_depth);
+        let single = !self.s.stereo || self.s.half || (self.s.anaglyph > 0 && !self.s.show_depth);
         let (tw, th) = if single { (fw, fh) } else { (fw * 2, fh) };
 
         // what to draw this pass
         let gpu_cb = if self.gpu_ok {
-            let upload = if self.new_upload { Some((cur.frame.clone(), cur.depth.clone())) } else { None };
+            let upload = if self.new_upload { Some((cur.frame.clone(), cur.depth.clone(), cur.has_depth)) } else { None };
             Some(gpu::StereoCallback {
                 upload,
                 params: gpu::Params {
@@ -374,12 +395,18 @@ impl App {
                     swap: self.s.swap,
                     show_depth: self.s.show_depth,
                     anaglyph: self.s.anaglyph,
-                    cartoon: self.s.cartoon.then_some([
-                        self.s.cartoon_bands as f32,
-                        self.s.cartoon_outline,
-                        self.s.cartoon_smooth,
-                        self.s.cartoon_boost,
-                    ]),
+                    mono: !self.s.stereo,
+                    fx: self.s.fx.then_some(gpu::FxParams {
+                        brush: self.s.fx_brush,
+                        bands: self.s.fx_bands,
+                        lines: self.s.fx_lines,
+                        colour: self.s.fx_colour,
+                        fill: self.s.fx_fill,
+                        halftone: self.s.fx_halftone,
+                        paper: self.s.fx_paper,
+                        depth_lines: self.s.fx_depth_lines,
+                        half_res: self.s.fx_half_res,
+                    }),
                 },
             })
         } else {
@@ -390,6 +417,7 @@ impl App {
                 swap: self.s.swap,
                 show_depth: self.s.show_depth,
                 anaglyph: self.s.anaglyph,
+                mono: !self.s.stereo,
             };
             let (w, h, px) = stereo::render(&cur.frame.rgba, fw, fh, &cur.depth, &p);
             let img = egui::ColorImage::new([w, h], px);
@@ -445,7 +473,10 @@ impl App {
                     s.anaglyph = (s.anaglyph + 1) % 4;
                 }
                 if i.key_pressed(Key::C) {
-                    s.cartoon = !s.cartoon;
+                    s.fx = !s.fx;
+                }
+                if i.key_pressed(Key::T) {
+                    s.stereo = !s.stereo;
                 }
                 if i.key_pressed(Key::D) {
                     s.show_depth = !s.show_depth;
@@ -492,7 +523,7 @@ impl App {
                         self.s.strength,
                         self.s.convergence,
                         mode_tag(&self.s),
-                        if self.s.cartoon && self.gpu_ok { "   CARTOON" } else { "" },
+                        if self.s.fx && self.gpu_ok { "   FX" } else { "" },
                         if self.s.swap { "   SWAP" } else { "" },
                         if self.s.paused { "   PAUSED" } else { "" }
                     );
@@ -572,6 +603,9 @@ fn slider(
 }
 
 fn mode_tag(s: &Settings) -> &'static str {
+    if !s.stereo {
+        return "2D";
+    }
     match s.anaglyph {
         1 => "RED/CYAN",
         2 => "GREEN/MAGENTA",

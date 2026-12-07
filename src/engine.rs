@@ -15,7 +15,9 @@ use std::time::{Duration, Instant};
 /// depth map. The stereo pair itself is drawn on the GPU by `gpu.rs`.
 pub struct OutFrame {
     pub frame: Arc<capture::Frame>,
+    /// a flat 1x1 map when the depth model isn't running
     pub depth: Arc<stereo::DepthMap>,
+    pub has_depth: bool,
 }
 
 #[derive(Clone, Default)]
@@ -128,14 +130,10 @@ fn run(shared: &Shared, running: &AtomicBool, ctx: Option<&egui::Context>) -> an
     let set_state = |s: &str| shared.stats.lock().state = s.to_string();
     let initial = shared.settings.read().clone();
 
+    // the depth model is only loaded once something needs it (3D or depth outlines)
     let mut model_guard = MODEL.lock();
-    if model_guard.as_ref().map(|m| m.0) != Some(initial.use_gpu) {
-        *model_guard = None;
-        set_state("Loading depth model...");
-        *model_guard = Some((initial.use_gpu, DepthModel::load(initial.use_gpu)?));
-    }
-    let model = &mut model_guard.as_mut().unwrap().1;
-    shared.stats.lock().provider = model.provider.clone();
+    let flat = Arc::new(stereo::DepthMap { width: 1, height: 1, data: vec![0.5] });
+    let mut had_depth = false;
 
     set_state("Opening source...");
     let slot = FrameSlot::new();
@@ -196,17 +194,36 @@ fn run(shared: &Shared, running: &AtomicBool, ctx: Option<&egui::Context>) -> an
                 set_state("Running");
             }
 
-            // ---- depth
+            // ---- depth (skipped entirely when nothing uses it)
             let t0 = Instant::now();
-            let raw = model.run(&frame, s.depth_size)?;
-            let d = norm.process(raw, s.temporal, s.edge_fix);
+            let depth = if s.needs_depth() {
+                if model_guard.as_ref().map(|m| m.0) != Some(s.use_gpu) {
+                    *model_guard = None;
+                    set_state("Loading depth model...");
+                    *model_guard = Some((s.use_gpu, DepthModel::load(s.use_gpu)?));
+                    set_state("Running");
+                }
+                let model = &mut model_guard.as_mut().unwrap().1;
+                if !had_depth {
+                    norm = DepthNormalizer::default();
+                }
+                let raw = model.run(&frame, s.depth_size)?;
+                let d = norm.process(raw, s.temporal, s.edge_fix);
+                if shared.stats.lock().provider != model.provider {
+                    shared.stats.lock().provider = model.provider.clone();
+                }
+                Some(Arc::new(d))
+            } else {
+                shared.stats.lock().provider = "depth off".into();
+                None
+            };
+            had_depth = depth.is_some();
             let t1 = Instant::now();
-            if shared.stats.lock().provider != model.provider {
-                shared.stats.lock().provider = model.provider.clone();
-            }
 
             let size = (frame.width, frame.height);
-            *shared.output.lock() = Some(OutFrame { frame, depth: Arc::new(d) });
+            let has_depth = depth.is_some();
+            let depth = depth.unwrap_or_else(|| flat.clone());
+            *shared.output.lock() = Some(OutFrame { frame, depth, has_depth });
             if let Some(c) = ctx {
                 c.request_repaint_of(egui::ViewportId::ROOT);
             }
@@ -216,7 +233,13 @@ fn run(shared: &Shared, running: &AtomicBool, ctx: Option<&egui::Context>) -> an
             let mut st = shared.stats.lock();
             let a = 0.1;
             let dm = (t1 - t0).as_secs_f32() * 1000.0;
-            st.depth_ms = if st.depth_ms == 0.0 { dm } else { st.depth_ms * (1.0 - a) + dm * a };
+            st.depth_ms = if !has_depth {
+                0.0
+            } else if st.depth_ms == 0.0 {
+                dm
+            } else {
+                st.depth_ms * (1.0 - a) + dm * a
+            };
             st.src_size = size;
             let el = t_fps.elapsed().as_secs_f32();
             if el >= 0.5 {
@@ -249,7 +272,7 @@ pub fn selftest() -> anyhow::Result<String> {
         let raw = model.run(&frame, 518)?;
         let d = norm.process(raw, 0.3, true);
         let t1 = Instant::now();
-        let p = StereoParams { strength: 0.035, convergence: 0.35, half: false, swap: false, show_depth: false, anaglyph: 0 };
+        let p = StereoParams { strength: 0.035, convergence: 0.35, half: false, swap: false, show_depth: false, anaglyph: 0, mono: false };
         let (w, h, px) = stereo::render(&frame.rgba, frame.width, frame.height, &d, &p);
         anyhow::ensure!(px.len() == w * h && w == 2560 && h == 720, "bad output size");
         let (mn, mx) = d.data.iter().fold((f32::MAX, f32::MIN), |(a, b), &v| (a.min(v), b.max(v)));

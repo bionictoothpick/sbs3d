@@ -25,23 +25,45 @@ pub struct Settings {
     pub fullscreen: bool,
     pub hud: bool,
     pub use_gpu: bool,
-    pub cartoon: bool,
-    /// brightness steps, 2..16
-    pub cartoon_bands: u32,
-    /// outline thickness in pixels, 0 = no lines
-    pub cartoon_outline: f32,
-    /// 0..1 how much colour areas are flattened
-    pub cartoon_smooth: f32,
-    /// colour boost (saturation), 1 = unchanged
-    pub cartoon_boost: f32,
+    /// 3D on. Off = effects only, and the depth model isn't loaded or run.
+    pub stereo: bool,
+    pub fx: bool,
+    /// painted brush-stroke size in pixels, 0 = off
+    pub fx_brush: f32,
+    /// brightness steps, 0 = off
+    pub fx_bands: u32,
+    /// ink line strength, 0 = no lines
+    pub fx_lines: f32,
+    /// saturation: 0 = black and white, 1 = unchanged
+    pub fx_colour: f32,
+    /// 1 = full colour fill, 0 = lines only on white
+    pub fx_fill: f32,
+    pub fx_halftone: f32,
+    pub fx_paper: f32,
+    /// add outlines where the depth map has object edges (needs the depth model)
+    pub fx_depth_lines: bool,
+    /// run the effects at half resolution (much faster for big brushes)
+    pub fx_half_res: bool,
 }
 
-/// (name, bands, outline, smoothing, colour boost)
-pub const CARTOON_PRESETS: [(&str, u32, f32, f32, f32); 4] = [
-    ("Cel shade", 5, 1.5, 0.7, 1.2),
-    ("Comic", 4, 2.5, 0.5, 1.4),
-    ("Soft anime", 8, 1.0, 0.9, 1.15),
-    ("Poster", 3, 0.0, 0.6, 1.3),
+pub struct FxPreset {
+    pub name: &'static str,
+    pub brush: f32,
+    pub bands: u32,
+    pub lines: f32,
+    pub colour: f32,
+    pub fill: f32,
+    pub halftone: f32,
+    pub paper: f32,
+}
+
+pub const FX_PRESETS: [FxPreset; 6] = [
+    FxPreset { name: "Painted", brush: 6.0, bands: 0, lines: 0.0, colour: 1.15, fill: 1.0, halftone: 0.0, paper: 0.35 },
+    FxPreset { name: "Ink & paint", brush: 5.0, bands: 0, lines: 1.0, colour: 1.2, fill: 1.0, halftone: 0.0, paper: 0.2 },
+    FxPreset { name: "Cel shade", brush: 4.0, bands: 5, lines: 1.0, colour: 1.2, fill: 1.0, halftone: 0.0, paper: 0.0 },
+    FxPreset { name: "Comic", brush: 4.0, bands: 4, lines: 1.5, colour: 1.4, fill: 1.0, halftone: 0.6, paper: 0.0 },
+    FxPreset { name: "Sketch", brush: 2.0, bands: 0, lines: 1.3, colour: 0.0, fill: 0.15, halftone: 0.0, paper: 0.6 },
+    FxPreset { name: "Poster", brush: 3.0, bands: 3, lines: 0.0, colour: 1.3, fill: 1.0, halftone: 0.0, paper: 0.0 },
 ];
 
 impl Default for Settings {
@@ -62,11 +84,17 @@ impl Default for Settings {
             fullscreen: false,
             hud: true,
             use_gpu: true,
-            cartoon: false,
-            cartoon_bands: 5,
-            cartoon_outline: 1.5,
-            cartoon_smooth: 0.7,
-            cartoon_boost: 1.2,
+            stereo: true,
+            fx: false,
+            fx_brush: 5.0,
+            fx_bands: 0,
+            fx_lines: 1.0,
+            fx_colour: 1.2,
+            fx_fill: 1.0,
+            fx_halftone: 0.0,
+            fx_paper: 0.2,
+            fx_depth_lines: false,
+            fx_half_res: false,
         }
     }
 }
@@ -98,22 +126,34 @@ impl Settings {
         Ok(())
     }
 
-    pub fn apply_cartoon_preset(&mut self, i: usize) {
-        let (_, bands, outline, smooth, boost) = CARTOON_PRESETS[i];
-        self.cartoon_bands = bands;
-        self.cartoon_outline = outline;
-        self.cartoon_smooth = smooth;
-        self.cartoon_boost = boost;
+    pub fn apply_fx_preset(&mut self, i: usize) {
+        let p = &FX_PRESETS[i];
+        self.fx_brush = p.brush;
+        self.fx_bands = p.bands;
+        self.fx_lines = p.lines;
+        self.fx_colour = p.colour;
+        self.fx_fill = p.fill;
+        self.fx_halftone = p.halftone;
+        self.fx_paper = p.paper;
     }
 
-    /// Which preset the current sliders match, if any.
-    pub fn cartoon_preset(&self) -> Option<usize> {
-        CARTOON_PRESETS.iter().position(|(_, b, o, s, c)| {
-            *b == self.cartoon_bands
-                && (o - self.cartoon_outline).abs() < 1e-3
-                && (s - self.cartoon_smooth).abs() < 1e-3
-                && (c - self.cartoon_boost).abs() < 1e-3
+    /// Which preset the sliders still match (None once any slider moves).
+    pub fn matching_fx_preset(&self) -> Option<usize> {
+        let close = |a: f32, b: f32| (a - b).abs() < 1e-3;
+        FX_PRESETS.iter().position(|p| {
+            close(p.brush, self.fx_brush)
+                && p.bands == self.fx_bands
+                && close(p.lines, self.fx_lines)
+                && close(p.colour, self.fx_colour)
+                && close(p.fill, self.fx_fill)
+                && close(p.halftone, self.fx_halftone)
+                && close(p.paper, self.fx_paper)
         })
+    }
+
+    /// Effects that need the depth map.
+    pub fn needs_depth(&self) -> bool {
+        self.stereo || (self.fx && self.fx_depth_lines)
     }
 
     /// Changes to these need the pipeline restarted.

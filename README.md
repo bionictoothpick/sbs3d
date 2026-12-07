@@ -1,6 +1,6 @@
 # sbs3d
 
-Real-time 2D → 3D converter for Windows. Point it at a monitor, a window, a webcam or a video file, and it outputs live stereo 3D: side-by-side for VR headsets, 3D TVs, XR glasses or cross-eye viewing, or anaglyph for red/cyan, green/magenta or amber/blue glasses.
+Real-time 2D → 3D converter and video effects app for Windows. Point it at a monitor, a window, a webcam or a video file, and it outputs live stereo 3D: side-by-side for VR headsets, 3D TVs, XR glasses or cross-eye viewing, or anaglyph for red/cyan, green/magenta or amber/blue glasses.
 
 ## Download
 
@@ -25,11 +25,19 @@ Get **sbs3d-windows-x64.zip** from the latest [Release](../../releases/latest). 
 - **3D**: depth strength, convergence (which depth sits on the screen), smoothing, clean edges.
 - **Depth model**: detail (lower is faster), GPU on/off.
 - **Output**: mode (side-by-side or one of three anaglyph colour pairs, using Dubois colour matrices for less ghosting), half SBS, swap eyes, depth-map view, fullscreen, HUD. The output window shows while it's running, and closing it stops the conversion.
-- **Cartoon**: an optional cartoon look drawn on the GPU before the 3D step, so both eyes match. It has sliders for colour bands, outline thickness, smoothing and colour boost, plus presets (Cel shade, Comic, Soft anime, Poster). Outlines follow both picture edges and depth edges, so object outlines stay clean. It costs well under 1 ms per frame.
-- **Frame limiter**: presets or any custom number. Pacing is precise, so frames stay even.
-- **Start / Stop, Pause, Save settings**: settings (cartoon sliders included) are only saved when you click Save.
+- **3D on / off**: with 3D off, sbs3d is a plain effects app, and the depth model isn't loaded or run unless depth outlines are switched on.
+- **Effects**: a GPU pipeline where every stage with a slider at 0 is skipped entirely:
+  - **Brush strokes**: an anisotropic Kuwahara filter that paints in strokes following the edges in the picture.
+  - **Ink lines**: XDoG, a difference of Gaussians, for hand-drawn-looking outlines.
+  - **Colour bands**, **Colour** (0 = black & white) and **Colour fill** (0 = lines only).
+  - **Halftone dots**, **Paper** grain, and **depth outlines** from the depth map.
+  - **Half resolution**, for speed with big brushes.
 
-Keys in the output window: `+`/`-` strength, `[`/`]` convergence, `A` cycle side-by-side / anaglyph modes, `C` cartoon on/off, `H` half SBS, `S` swap, `D` depth view, `F`/`F11` fullscreen, `P` pause, `Esc` leaves fullscreen or stops (so does closing the output window).
+  Presets: Painted, Ink & paint, Cel shade, Comic, Sketch, Poster. Effects are only redrawn when a new frame arrives or a slider moves.
+- **Frame limiter**: presets or any custom number. Pacing is precise, so frames stay even.
+- **Start / Stop, Pause, Save settings**: settings (effect sliders included) are only saved when you click Save.
+
+Keys in the output window: `+`/`-` strength, `[`/`]` convergence, `A` cycle side-by-side / anaglyph modes, `T` 3D on/off, `C` effects on/off, `H` half SBS, `S` swap, `D` depth view, `F`/`F11` fullscreen, `P` pause, `Esc` leaves fullscreen or stops (so does closing the output window).
 
 To use the output in OBS or other apps, capture the **sbs3d output** window with OBS's Window Capture.
 
