@@ -1,6 +1,6 @@
 # sbs3d
 
-Real-time 2D → 3D side-by-side converter for Windows. Point it at a monitor, a window, a webcam or a video file, and it outputs live stereo 3D for VR headsets, 3D TVs, XR glasses or cross-eye viewing.
+Real-time 2D → 3D converter for Windows. Point it at a monitor, a window, a webcam or a video file, and it outputs live stereo 3D: side-by-side for VR headsets, 3D TVs, XR glasses or cross-eye viewing, or anaglyph for red/cyan, green/magenta or amber/blue glasses.
 
 ## Download
 
@@ -24,11 +24,11 @@ Get **sbs3d-windows-x64.zip** from the latest [Release](../../releases/latest). 
 - **Source**: Monitor / Window / Webcam / Video file, with ⟳ to refresh.
 - **3D**: depth strength, convergence (which depth sits on the screen), smoothing, clean edges.
 - **Depth model**: detail (lower is faster), GPU on/off.
-- **Output**: half SBS, swap eyes, depth-map view, output window, fullscreen, HUD.
+- **Output**: mode (side-by-side or one of three anaglyph colour pairs, using Dubois colour matrices for less ghosting), half SBS, swap eyes, depth-map view, output window, fullscreen, HUD.
 - **Frame limiter**: presets or any custom number. Pacing is precise, so frames stay even.
 - **Start / Stop, Pause, Save settings**: settings are only saved when you click Save.
 
-Keys in the output window: `+`/`-` strength, `[`/`]` convergence, `H` half SBS, `S` swap, `D` depth view, `F`/`F11` fullscreen, `P` pause, `Esc` leaves fullscreen or stops.
+Keys in the output window: `+`/`-` strength, `[`/`]` convergence, `A` cycle side-by-side / anaglyph modes, `H` half SBS, `S` swap, `D` depth view, `F`/`F11` fullscreen, `P` pause, `Esc` leaves fullscreen or stops.
 
 To use the output in OBS or other apps, capture the **sbs3d output** window with OBS's Window Capture.
 

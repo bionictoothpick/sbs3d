@@ -8,14 +8,15 @@ use eframe::egui;
 use eframe::egui_wgpu::{self, wgpu};
 use std::sync::Arc;
 
-const SHADER: &str = r#"
+const SHADER_BODY: &str = r#"
 struct Params {
     strength: f32,      // total parallax as fraction of width
     convergence: f32,   // depth on the screen plane
     swap: f32,
     show_depth: f32,
     depth_size: vec2<f32>,
-    _pad: vec2<f32>,
+    anaglyph: f32,      // 0 = side-by-side, 1..3 = colour-filter glasses
+    _pad: f32,
 };
 
 @group(0) @binding(0) var src_tex: texture_2d<f32>;
@@ -52,8 +53,24 @@ fn depth_at(uv: vec2<f32>) -> f32 {
     return mix(mix(a, b, t.x), mix(c, d, t.x), t.y);
 }
 
+fn eye(x: f32, y: f32, is_right: bool) -> vec3<f32> {
+    let d = depth_at(vec2<f32>(x, y));
+    let shift = (d - P.convergence) * P.strength * 0.5;
+    let sx = select(x - shift, x + shift, is_right);
+    return textureSampleLevel(src_tex, src_smp, vec2<f32>(clamp(sx, 0.0, 1.0), y), 0.0).rgb;
+}
+
 @fragment
 fn fs(in: VsOut) -> @location(0) vec4<f32> {
+    if (P.anaglyph > 0.5 && P.show_depth < 0.5) {
+        // one full-size image; each eye's view is filtered for its lens
+        var l = eye(in.uv.x, in.uv.y, false);
+        var r = eye(in.uv.x, in.uv.y, true);
+        if (P.swap > 0.5) { let t = l; l = r; r = t; }
+        let i = clamp(u32(P.anaglyph + 0.5), 1u, 3u) - 1u;
+        let c = l * ANA_L[i] + r * ANA_R[i];
+        return vec4<f32>(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+    }
     let right_half = in.uv.x >= 0.5;
     let x = fract(in.uv.x * 2.0);           // position inside this eye's image
     let uv = vec2<f32>(x, in.uv.y);
@@ -70,6 +87,20 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
     return vec4<f32>(c.rgb, 1.0);
 }
 "#;
+
+/// The shader with the Dubois matrices from `stereo.rs` filled in.
+/// Matrices are written with each output row as a column, so `v * M` = R·v.
+fn shader() -> String {
+    let mat = |m: &[f32; 9]| {
+        let v: Vec<String> = m.iter().map(|x| format!("{x:.4}")).collect();
+        format!("mat3x3<f32>({})", v.join(", "))
+    };
+    let arr = |eye: usize| {
+        let ms: Vec<String> = crate::stereo::DUBOIS.iter().map(|d| mat(&d[eye])).collect();
+        format!("array<mat3x3<f32>, 3>({})", ms.join(", "))
+    };
+    format!("const ANA_L = {};\nconst ANA_R = {};\n{}", arr(0), arr(1), SHADER_BODY)
+}
 
 pub struct GpuStereo {
     pipeline: wgpu::RenderPipeline,
@@ -88,7 +119,7 @@ pub fn init(cc: &eframe::CreationContext<'_>) -> bool {
 
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("sbs3d"),
-        source: wgpu::ShaderSource::Wgsl(SHADER.into()),
+        source: wgpu::ShaderSource::Wgsl(shader().into()),
     });
     let tex_entry = |binding, filterable| wgpu::BindGroupLayoutEntry {
         binding,
@@ -185,6 +216,7 @@ pub struct Params {
     pub convergence: f32,
     pub swap: bool,
     pub show_depth: bool,
+    pub anaglyph: u8,
 }
 
 /// One draw of the stereo pair. `upload` carries a new frame when there is one.
@@ -274,7 +306,7 @@ impl egui_wgpu::CallbackTrait for StereoCallback {
             p.show_depth as u8 as f32,
             ds[0] as f32,
             ds[1] as f32,
-            0.0,
+            p.anaglyph as f32,
             0.0,
         ];
         let bytes: Vec<u8> = u.iter().flat_map(|v| v.to_ne_bytes()).collect();
@@ -300,7 +332,7 @@ impl egui_wgpu::CallbackTrait for StereoCallback {
 mod tests {
     #[test]
     fn shader_is_valid_wgsl() {
-        let module = naga::front::wgsl::parse_str(super::SHADER).expect("parse");
+        let module = naga::front::wgsl::parse_str(&super::shader()).expect("parse");
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
             .validate(&module)
             .expect("validate");

@@ -19,6 +19,8 @@ pub struct Settings {
     pub half: bool,
     pub swap: bool,
     pub show_depth: bool,
+    /// 0 = side-by-side, 1 = red/cyan, 2 = green/magenta, 3 = amber/blue
+    pub anaglyph: u8,
     pub paused: bool,
     pub preview: bool,
     pub fullscreen: bool,
@@ -39,6 +41,7 @@ impl Default for Settings {
             half: false,
             swap: false,
             show_depth: false,
+            anaglyph: 0,
             paused: false,
             preview: true,
             fullscreen: false,

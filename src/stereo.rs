@@ -22,12 +22,49 @@ impl DepthMap {
     }
 }
 
+/// Anaglyph modes shown in the panel (index = `Settings::anaglyph`).
+pub const ANAGLYPH_NAMES: [&str; 4] =
+    ["Side-by-side", "Anaglyph red / cyan", "Anaglyph green / magenta", "Anaglyph amber / blue"];
+
+/// Dubois least-squares anaglyph matrices, row-major (row = output R, G, B),
+/// for [left eye, right eye]. Index 0 = red/cyan, 1 = green/magenta,
+/// 2 = amber/blue. They cut ghosting and keep more colour than plain
+/// channel swapping.
+pub const DUBOIS: [[[f32; 9]; 2]; 3] = [
+    [
+        [0.437, 0.449, 0.164, -0.062, -0.062, -0.024, -0.048, -0.050, -0.017],
+        [-0.011, -0.032, -0.007, 0.377, 0.761, 0.009, -0.026, -0.093, 1.234],
+    ],
+    [
+        [-0.062, -0.158, -0.039, 0.284, 0.668, 0.143, -0.015, -0.027, 0.021],
+        [0.529, 0.705, 0.024, -0.016, -0.015, -0.065, 0.009, 0.075, 0.937],
+    ],
+    [
+        [1.062, -0.205, 0.299, -0.026, 0.908, 0.068, -0.038, -0.173, 0.022],
+        [-0.016, -0.123, -0.017, 0.006, 0.062, -0.017, 0.094, 0.185, 0.911],
+    ],
+];
+
+pub fn anaglyph_mix(mode: u8, l: [f32; 3], r: [f32; 3]) -> [f32; 3] {
+    let m = &DUBOIS[(mode.clamp(1, 3) - 1) as usize];
+    let mut out = [0f32; 3];
+    for (c, o) in out.iter_mut().enumerate() {
+        let mut v = 0.0;
+        for k in 0..3 {
+            v += m[0][c * 3 + k] * l[k] + m[1][c * 3 + k] * r[k];
+        }
+        *o = v.clamp(0.0, 1.0);
+    }
+    out
+}
+
 pub struct StereoParams {
     pub strength: f32,
     pub convergence: f32,
     pub half: bool,
     pub swap: bool,
     pub show_depth: bool,
+    pub anaglyph: u8,
 }
 
 /// Keeps depth stable from frame to frame.
@@ -136,8 +173,9 @@ pub fn render(
     depth: &DepthMap,
     p: &StereoParams,
 ) -> (usize, usize, Vec<Color32>) {
+    let ana = p.anaglyph > 0 && !p.show_depth;
     let eye_w = if p.half { w / 2 } else { w };
-    let out_w = eye_w * 2;
+    let out_w = if ana { w } else { eye_w * 2 };
     let mut out = vec![Color32::BLACK; out_w * h];
 
     let sx = depth.width as f32 / w as f32;
@@ -175,6 +213,20 @@ pub fn render(
             Color32::from_rgb(mix(0), mix(1), mix(2))
         };
 
+        if ana {
+            for (x, px) in row.iter_mut().enumerate() {
+                let xs = x as f32;
+                let shift = (depth_at(xs) - p.convergence) * max_shift;
+                let (mut l, mut r) = (sample(xs - shift), sample(xs + shift));
+                if p.swap {
+                    std::mem::swap(&mut l, &mut r);
+                }
+                let f = |c: Color32| [c.r() as f32 / 255.0, c.g() as f32 / 255.0, c.b() as f32 / 255.0];
+                let o = anaglyph_mix(p.anaglyph, f(l), f(r));
+                *px = Color32::from_rgb((o[0] * 255.0 + 0.5) as u8, (o[1] * 255.0 + 0.5) as u8, (o[2] * 255.0 + 0.5) as u8);
+            }
+            return;
+        }
         let (left_half, right_half) = row.split_at_mut(eye_w);
         for x in 0..eye_w {
             let xs = (x as f32 + 0.5) * src_per_out - 0.5;
@@ -231,7 +283,7 @@ mod tests {
                 d.data[y * w + x] = 1.0;
             }
         }
-        let p = StereoParams { strength: 0.06, convergence: 0.0, half: false, swap: false, show_depth: false };
+        let p = StereoParams { strength: 0.06, convergence: 0.0, half: false, swap: false, show_depth: false, anaglyph: 0 };
         let (ow, oh, out) = render(&img, w, h, &d, &p);
         assert_eq!((ow, oh), (400, 120));
         let row = &out[60 * ow..61 * ow];
@@ -247,9 +299,28 @@ mod tests {
         let (w, h) = (200, 50);
         let img = stripes(w, h);
         let d = DepthMap { width: 20, height: 10, data: vec![0.5; 200] };
-        let p = StereoParams { strength: 0.03, convergence: 0.5, half: true, swap: true, show_depth: false };
+        let p = StereoParams { strength: 0.03, convergence: 0.5, half: true, swap: true, show_depth: false, anaglyph: 0 };
         let (ow, oh, out) = render(&img, w, h, &d, &p);
         assert_eq!((ow, oh, out.len()), (200, 50, 200 * 50));
+    }
+
+    #[test]
+    fn anaglyph_is_single_width_and_splits_colours() {
+        let (w, h) = (200, 50);
+        let img = vec![255u8; w * h * 4]; // white
+        let d = DepthMap { width: 20, height: 10, data: vec![0.5; 200] };
+        let p = StereoParams { strength: 0.03, convergence: 0.5, half: false, swap: false, show_depth: false, anaglyph: 1 };
+        let (ow, oh, out) = render(&img, w, h, &d, &p);
+        assert_eq!((ow, oh), (200, 50));
+        // white through red/cyan Dubois stays close to white-ish, never black
+        let c = out[25 * ow + 100];
+        assert!(c.r() > 150 && c.g() > 150 && c.b() > 150, "{c:?}");
+        // pure red seen only by the left eye -> red channel, little cyan
+        let o = anaglyph_mix(1, [1.0, 0.0, 0.0], [0.0, 0.0, 0.0]);
+        assert!(o[0] > 0.4 && o[1] == 0.0 && o[2] == 0.0, "{o:?}");
+        // pure blue seen only by the right eye -> blue channel
+        let o = anaglyph_mix(1, [0.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
+        assert!(o[2] > 0.9 && o[0] == 0.0, "{o:?}");
     }
 
     #[test]
@@ -273,7 +344,7 @@ mod bench {
         let img = vec![128u8; w * h * 4];
         let mut n = DepthNormalizer::default();
         let raw = DepthMap { width: 518, height: 294, data: (0..518 * 294).map(|i| (i % 97) as f32).collect() };
-        let p = StereoParams { strength: 0.035, convergence: 0.35, half: false, swap: false, show_depth: false };
+        let p = StereoParams { strength: 0.035, convergence: 0.35, half: false, swap: false, show_depth: false, anaglyph: 0 };
         for _ in 0..3 {
             let t = std::time::Instant::now();
             let d = n.process(raw.clone(), 0.3, true);

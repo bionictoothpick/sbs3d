@@ -249,7 +249,7 @@ pub fn selftest() -> anyhow::Result<String> {
         let raw = model.run(&frame, 518)?;
         let d = norm.process(raw, 0.3, true);
         let t1 = Instant::now();
-        let p = StereoParams { strength: 0.035, convergence: 0.35, half: false, swap: false, show_depth: false };
+        let p = StereoParams { strength: 0.035, convergence: 0.35, half: false, swap: false, show_depth: false, anaglyph: 0 };
         let (w, h, px) = stereo::render(&frame.rgba, frame.width, frame.height, &d, &p);
         anyhow::ensure!(px.len() == w * h && w == 2560 && h == 720, "bad output size");
         let (mn, mx) = d.data.iter().fold((f32::MAX, f32::MIN), |(a, b), &v| (a.min(v), b.max(v)));

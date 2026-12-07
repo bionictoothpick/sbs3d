@@ -202,8 +202,26 @@ impl App {
         });
 
         section(ui, "Output", |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Mode");
+                egui::ComboBox::from_id_salt("mode")
+                    .selected_text(stereo::ANAGLYPH_NAMES[self.s.anaglyph.min(3) as usize])
+                    .width(200.0)
+                    .show_ui(ui, |ui| {
+                        for (i, name) in stereo::ANAGLYPH_NAMES.iter().enumerate() {
+                            ui.selectable_value(&mut self.s.anaglyph, i as u8, *name);
+                        }
+                    });
+            });
+            if self.s.anaglyph > 0 {
+                ui.label(
+                    RichText::new("Colour-filter glasses: left lens = first colour. Wrong way round? Tick Swap eyes.")
+                        .weak()
+                        .small(),
+                );
+            }
             egui::Grid::new("out").num_columns(2).spacing([24.0, 4.0]).show(ui, |ui| {
-                ui.checkbox(&mut self.s.half, "Half SBS (3D TVs)");
+                ui.add_enabled(self.s.anaglyph == 0, egui::Checkbox::new(&mut self.s.half, "Half SBS (3D TVs)"));
                 ui.checkbox(&mut self.s.swap, "Swap eyes (cross-eye)");
                 ui.end_row();
                 ui.checkbox(&mut self.s.show_depth, "Show depth map");
@@ -285,9 +303,9 @@ impl App {
                 st.fps,
                 st.src_fps,
                 st.depth_ms,
-                st.src_size.0 * if self.s.half { 1 } else { 2 },
+                st.src_size.0 * if self.s.half || self.s.anaglyph > 0 { 1 } else { 2 },
                 st.src_size.1,
-                if self.s.half { "HSBS" } else { "FSBS" },
+                mode_tag(&self.s),
                 if st.provider.starts_with("CPU - ") { "CPU (GPU unavailable - hover for why)" } else { st.provider.as_str() },
                 if self.s.paused { " · PAUSED" } else { "" }
             )
@@ -303,7 +321,7 @@ impl App {
                 ui.label(RichText::new(text).monospace()).on_hover_text(st.provider.clone());
             });
         ui.label(
-            RichText::new("Keys in output window: +/- strength  [ ] convergence  H half  S swap  D depth  F fullscreen  P pause  Esc stop")
+            RichText::new("Keys in output window: +/- strength  [ ] convergence  A anaglyph  H half  S swap  D depth  F fullscreen  P pause  Esc stop")
                 .weak()
                 .small(),
         );
@@ -321,7 +339,8 @@ impl App {
         }
         let Some(cur) = &self.current else { return };
         let (fw, fh) = (cur.frame.width, cur.frame.height);
-        let (tw, th) = if self.s.half { (fw, fh) } else { (fw * 2, fh) };
+        let single = self.s.half || (self.s.anaglyph > 0 && !self.s.show_depth);
+        let (tw, th) = if single { (fw, fh) } else { (fw * 2, fh) };
 
         // what to draw this pass
         let gpu_cb = if self.gpu_ok {
@@ -333,6 +352,7 @@ impl App {
                     convergence: self.s.convergence,
                     swap: self.s.swap,
                     show_depth: self.s.show_depth,
+                    anaglyph: self.s.anaglyph,
                 },
             })
         } else {
@@ -342,6 +362,7 @@ impl App {
                 half: self.s.half,
                 swap: self.s.swap,
                 show_depth: self.s.show_depth,
+                anaglyph: self.s.anaglyph,
             };
             let (w, h, px) = stereo::render(&cur.frame.rgba, fw, fh, &cur.depth, &p);
             let img = egui::ColorImage::new([w, h], px);
@@ -393,6 +414,9 @@ impl App {
                 if i.key_pressed(Key::S) {
                     s.swap = !s.swap;
                 }
+                if i.key_pressed(Key::A) {
+                    s.anaglyph = (s.anaglyph + 1) % 4;
+                }
                 if i.key_pressed(Key::D) {
                     s.show_depth = !s.show_depth;
                 }
@@ -437,7 +461,7 @@ impl App {
                         st.fps,
                         self.s.strength,
                         self.s.convergence,
-                        if self.s.half { "HSBS" } else { "FSBS" },
+                        mode_tag(&self.s),
                         if self.s.swap { "   SWAP" } else { "" },
                         if self.s.paused { "   PAUSED" } else { "" }
                     );
@@ -516,6 +540,16 @@ fn slider(
     });
     if let Some(h) = hint {
         ui.label(RichText::new(h).weak().small());
+    }
+}
+
+fn mode_tag(s: &Settings) -> &'static str {
+    match s.anaglyph {
+        1 => "RED/CYAN",
+        2 => "GREEN/MAGENTA",
+        3 => "AMBER/BLUE",
+        _ if s.half => "HSBS",
+        _ => "FSBS",
     }
 }
 
