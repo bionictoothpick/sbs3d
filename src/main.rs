@@ -225,12 +225,37 @@ impl App {
                 ui.checkbox(&mut self.s.swap, "Swap eyes (cross-eye)");
                 ui.end_row();
                 ui.checkbox(&mut self.s.show_depth, "Show depth map");
-                ui.checkbox(&mut self.s.preview, "Output window");
-                ui.end_row();
                 ui.checkbox(&mut self.s.fullscreen, "Fullscreen");
+                ui.end_row();
                 ui.checkbox(&mut self.s.hud, "HUD on output");
                 ui.end_row();
             });
+        });
+
+        section(ui, "Cartoon", |ui| {
+            ui.checkbox(&mut self.s.cartoon, "Cartoon look");
+            ui.add_enabled_ui(self.s.cartoon, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Presets");
+                    let current = self.s.cartoon_preset();
+                    for (i, (name, ..)) in settings::CARTOON_PRESETS.iter().enumerate() {
+                        if ui.selectable_label(current == Some(i), *name).clicked() {
+                            self.s.apply_cartoon_preset(i);
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.add_sized([110.0, 18.0], egui::Label::new("Colour bands"));
+                    ui.add(egui::Slider::new(&mut self.s.cartoon_bands, 2..=16));
+                });
+                slider(ui, "Outline thickness", &mut self.s.cartoon_outline, 0.0..=4.0, 1, None);
+                slider(ui, "Smoothing", &mut self.s.cartoon_smooth, 0.0..=1.0, 2, None);
+                slider(ui, "Colour boost", &mut self.s.cartoon_boost, 0.5..=2.0, 2, None);
+                ui.label(RichText::new("Fewer bands = flatter, bolder colours · 0 thickness = no outlines").weak().small());
+            });
+            if !self.gpu_ok {
+                ui.label(RichText::new("Needs the GPU renderer - not available on this PC").weak().small());
+            }
         });
 
         section(ui, "Frame limiter", |ui| {
@@ -321,7 +346,7 @@ impl App {
                 ui.label(RichText::new(text).monospace()).on_hover_text(st.provider.clone());
             });
         ui.label(
-            RichText::new("Keys in output window: +/- strength  [ ] convergence  A anaglyph  H half  S swap  D depth  F fullscreen  P pause  Esc stop")
+            RichText::new("Keys in output window: +/- strength  [ ] convergence  A anaglyph  C cartoon  H half  S swap  D depth  F fullscreen  P pause  Esc stop")
                 .weak()
                 .small(),
         );
@@ -332,10 +357,6 @@ impl App {
         if let Some(f) = self.engine.shared.output.lock().take() {
             self.current = Some(f);
             self.new_upload = true;
-        }
-        if !self.s.preview {
-            self.applied_fullscreen = None;
-            return;
         }
         let Some(cur) = &self.current else { return };
         let (fw, fh) = (cur.frame.width, cur.frame.height);
@@ -353,6 +374,12 @@ impl App {
                     swap: self.s.swap,
                     show_depth: self.s.show_depth,
                     anaglyph: self.s.anaglyph,
+                    cartoon: self.s.cartoon.then_some([
+                        self.s.cartoon_bands as f32,
+                        self.s.cartoon_outline,
+                        self.s.cartoon_smooth,
+                        self.s.cartoon_boost,
+                    ]),
                 },
             })
         } else {
@@ -417,6 +444,9 @@ impl App {
                 if i.key_pressed(Key::A) {
                     s.anaglyph = (s.anaglyph + 1) % 4;
                 }
+                if i.key_pressed(Key::C) {
+                    s.cartoon = !s.cartoon;
+                }
                 if i.key_pressed(Key::D) {
                     s.show_depth = !s.show_depth;
                 }
@@ -457,11 +487,12 @@ impl App {
                 if self.s.hud && !self.s.fullscreen {
                     let lim = if self.s.fps_limit > 0 { format!("/{}", self.s.fps_limit) } else { String::new() };
                     let hud = format!(
-                        "{:.1}{lim} fps   str {:.3}   conv {:.2}   {}{}{}",
+                        "{:.1}{lim} fps   str {:.3}   conv {:.2}   {}{}{}{}",
                         st.fps,
                         self.s.strength,
                         self.s.convergence,
                         mode_tag(&self.s),
+                        if self.s.cartoon && self.gpu_ok { "   CARTOON" } else { "" },
                         if self.s.swap { "   SWAP" } else { "" },
                         if self.s.paused { "   PAUSED" } else { "" }
                     );
@@ -472,10 +503,7 @@ impl App {
                 }
             });
         });
-        if close {
-            self.s.preview = false;
-        }
-        if stop {
+        if close || stop {
             self.stop();
         }
     }

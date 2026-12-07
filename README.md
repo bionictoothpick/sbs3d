@@ -24,11 +24,12 @@ Get **sbs3d-windows-x64.zip** from the latest [Release](../../releases/latest). 
 - **Source**: Monitor / Window / Webcam / Video file, with ⟳ to refresh.
 - **3D**: depth strength, convergence (which depth sits on the screen), smoothing, clean edges.
 - **Depth model**: detail (lower is faster), GPU on/off.
-- **Output**: mode (side-by-side or one of three anaglyph colour pairs, using Dubois colour matrices for less ghosting), half SBS, swap eyes, depth-map view, output window, fullscreen, HUD.
+- **Output**: mode (side-by-side or one of three anaglyph colour pairs, using Dubois colour matrices for less ghosting), half SBS, swap eyes, depth-map view, fullscreen, HUD. The output window shows while it's running, and closing it stops the conversion.
+- **Cartoon**: an optional cartoon look drawn on the GPU before the 3D step, so both eyes match. It has sliders for colour bands, outline thickness, smoothing and colour boost, plus presets (Cel shade, Comic, Soft anime, Poster). Outlines follow both picture edges and depth edges, so object outlines stay clean. It costs well under 1 ms per frame.
 - **Frame limiter**: presets or any custom number. Pacing is precise, so frames stay even.
-- **Start / Stop, Pause, Save settings**: settings are only saved when you click Save.
+- **Start / Stop, Pause, Save settings**: settings (cartoon sliders included) are only saved when you click Save.
 
-Keys in the output window: `+`/`-` strength, `[`/`]` convergence, `A` cycle side-by-side / anaglyph modes, `H` half SBS, `S` swap, `D` depth view, `F`/`F11` fullscreen, `P` pause, `Esc` leaves fullscreen or stops.
+Keys in the output window: `+`/`-` strength, `[`/`]` convergence, `A` cycle side-by-side / anaglyph modes, `C` cartoon on/off, `H` half SBS, `S` swap, `D` depth view, `F`/`F11` fullscreen, `P` pause, `Esc` leaves fullscreen or stops (so does closing the output window).
 
 To use the output in OBS or other apps, capture the **sbs3d output** window with OBS's Window Capture.
 
