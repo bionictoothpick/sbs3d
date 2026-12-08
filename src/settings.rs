@@ -75,7 +75,7 @@ impl Default for Settings {
             convergence: 0.35,
             temporal: 0.3,
             edge_fix: true,
-            fps_limit: 0,
+            fps_limit: 30,
             half: false,
             swap: false,
             show_depth: false,

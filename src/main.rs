@@ -31,8 +31,8 @@ fn main() {
     let mut options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_title("sbs3d - 2D to 3D")
-            .with_inner_size([470.0, 640.0])
-            .with_min_inner_size([420.0, 520.0]),
+            .with_inner_size([800.0, 600.0])
+            .with_min_inner_size([640.0, 480.0]),
         ..Default::default()
     };
     // no vsync: the frame limiter does the pacing, and two vsynced windows
@@ -62,9 +62,12 @@ impl App {
         let mut visuals = egui::Visuals::dark();
         visuals.selection.bg_fill = ACCENT.gamma_multiply(0.6);
         cc.egui_ctx.set_visuals(visuals);
-        let s = Settings::load();
-        let kind = SourceKind::of(&s.source);
         let gpu_ok = gpu::init(cc);
+        Self::with(Settings::load(), gpu_ok)
+    }
+
+    fn with(s: Settings, gpu_ok: bool) -> Self {
+        let kind = SourceKind::of(&s.source);
         let mut app = Self {
             engine: Engine::new(s.clone()),
             s,
@@ -112,9 +115,7 @@ impl App {
     }
 
     // ------------------------------------------------------------------ panel
-    fn panel(&mut self, ui: &mut egui::Ui) {
-        let running = self.engine.active();
-
+    fn left_column(&mut self, ui: &mut egui::Ui) {
         section(ui, "Source", |ui| {
             ui.horizontal(|ui| {
                 let before = self.kind;
@@ -140,7 +141,7 @@ impl App {
                     .unwrap_or_else(|| "(choose)".into());
                 egui::ComboBox::from_id_salt("item")
                     .selected_text(truncate(&current, 34))
-                    .width(220.0)
+                    .width(190.0)
                     .show_ui(ui, |ui| {
                         for (label, spec) in &self.items {
                             ui.selectable_value(&mut self.s.source, spec.clone(), truncate(label, 60));
@@ -194,20 +195,6 @@ impl App {
             });
         });
 
-        section(ui, "Depth model", |ui| {
-            if !self.s.needs_depth() {
-                ui.label(RichText::new("Not running - nothing is using depth right now.").weak().small());
-            }
-            ui.horizontal(|ui| {
-                ui.label("Detail");
-                let mut v = self.s.depth_size as f32;
-                ui.add(egui::Slider::new(&mut v, 196.0..=812.0).step_by(14.0).suffix(" px"));
-                self.s.depth_size = v as u32;
-            });
-            ui.label(RichText::new("lower = faster · higher = sharper depth edges").weak().small());
-            ui.checkbox(&mut self.s.use_gpu, "Use GPU (DirectML)");
-        });
-
         section(ui, "Output", |ui| {
             ui.add_enabled_ui(self.s.stereo, |ui| {
                 ui.horizontal(|ui| {
@@ -219,15 +206,10 @@ impl App {
                             for (i, name) in stereo::ANAGLYPH_NAMES.iter().enumerate() {
                                 ui.selectable_value(&mut self.s.anaglyph, i as u8, *name);
                             }
-                        });
+                        })
+                        .response
+                        .on_hover_text("Anaglyph = colour-filter glasses. The left lens is the first colour; if depth looks inside-out, tick Swap eyes.");
                 });
-                if self.s.anaglyph > 0 && self.s.stereo {
-                    ui.label(
-                        RichText::new("Colour-filter glasses: left lens = first colour. Wrong way round? Tick Swap eyes.")
-                            .weak()
-                            .small(),
-                    );
-                }
             });
             egui::Grid::new("out").num_columns(2).spacing([24.0, 4.0]).show(ui, |ui| {
                 ui.add_enabled(
@@ -244,6 +226,26 @@ impl App {
             });
         });
 
+        section(ui, "Frame limiter", |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Max FPS");
+                let label = |v: u32| if v == 0 { "Unlimited".to_string() } else { v.to_string() };
+                egui::ComboBox::from_id_salt("fps")
+                    .selected_text(label(self.s.fps_limit))
+                    .width(90.0)
+                    .show_ui(ui, |ui| {
+                        for v in FPS_PRESETS {
+                            ui.selectable_value(&mut self.s.fps_limit, v, label(v));
+                        }
+                    });
+                ui.label("custom");
+                ui.add(egui::DragValue::new(&mut self.s.fps_limit).range(0..=1000).speed(1));
+            });
+            ui.label(RichText::new("Lower = less GPU load and steadier pacing. 0 = unlimited.").weak().small());
+        });
+    }
+
+    fn right_column(&mut self, ui: &mut egui::Ui) {
         section(ui, "Effects", |ui| {
             ui.checkbox(&mut self.s.fx, RichText::new("Effects on").strong());
             ui.add_enabled_ui(self.s.fx && self.gpu_ok, |ui| {
@@ -279,22 +281,37 @@ impl App {
             }
         });
 
-        section(ui, "Frame limiter", |ui| {
+
+
+        section(ui, "Depth model", |ui| {
+            if !self.s.needs_depth() {
+                ui.label(RichText::new("Not running - nothing is using depth right now.").weak().small());
+            }
             ui.horizontal(|ui| {
-                ui.label("Max FPS");
-                let label = |v: u32| if v == 0 { "Unlimited".to_string() } else { v.to_string() };
-                egui::ComboBox::from_id_salt("fps")
-                    .selected_text(label(self.s.fps_limit))
-                    .width(90.0)
-                    .show_ui(ui, |ui| {
-                        for v in FPS_PRESETS {
-                            ui.selectable_value(&mut self.s.fps_limit, v, label(v));
-                        }
-                    });
-                ui.label("custom");
-                ui.add(egui::DragValue::new(&mut self.s.fps_limit).range(0..=1000).speed(1));
+                ui.label("Detail");
+                let mut v = self.s.depth_size as f32;
+                ui.add(egui::Slider::new(&mut v, 196.0..=812.0).step_by(14.0).suffix(" px"));
+                self.s.depth_size = v as u32;
             });
-            ui.label(RichText::new("Lower = less GPU load and steadier pacing. 0 = unlimited.").weak().small());
+            ui.label(RichText::new("lower = faster · higher = sharper depth edges").weak().small());
+            ui.checkbox(&mut self.s.use_gpu, "Use GPU (DirectML)");
+        });
+
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new("Keys in output window: +/- strength · [ ] convergence · T 3D · C effects · A anaglyph · H half · S swap · D depth · F fullscreen · P pause · Esc stop")
+                .weak()
+                .small(),
+        );
+    }
+
+    fn panel(&mut self, ui: &mut egui::Ui) {
+        let running = self.engine.active();
+
+        // two columns so everything fits in an 800 x 600 window
+        ui.columns(2, |cols| {
+            self.left_column(&mut cols[0]);
+            self.right_column(&mut cols[1]);
         });
 
         ui.add_space(8.0);
@@ -366,11 +383,6 @@ impl App {
                 ui.set_width(ui.available_width());
                 ui.label(RichText::new(text).monospace()).on_hover_text(st.provider.clone());
             });
-        ui.label(
-            RichText::new("Keys in output window: +/- strength  [ ] convergence  T 3D on/off  C effects  A anaglyph  H half  S swap  D depth  F fullscreen  P pause  Esc stop")
-                .weak()
-                .small(),
-        );
     }
 
     // ------------------------------------------------------------------ output window
@@ -577,7 +589,7 @@ impl eframe::App for App {
 }
 
 fn section(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
-    ui.add_space(6.0);
+    ui.add_space(4.0);
     egui::Frame::group(ui.style()).inner_margin(8.0).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.label(RichText::new(title).strong().color(ACCENT));
@@ -620,5 +632,49 @@ fn truncate(s: &str, n: usize) -> String {
         s.to_string()
     } else {
         s.chars().take(n - 1).collect::<String>() + "…"
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+
+    /// Lay the real panel out in an 800 x 600 window and report how big its
+    /// contents are compared with the space available.
+    fn measure(s: Settings) -> (egui::Vec2, egui::Vec2) {
+        let ctx = egui::Context::default();
+        let mut visuals = egui::Visuals::dark();
+        visuals.selection.bg_fill = ACCENT.gamma_multiply(0.6);
+        ctx.set_visuals(visuals);
+        let mut app = App::with(s, true);
+        let mut result = (egui::Vec2::ZERO, egui::Vec2::ZERO);
+        for _ in 0..3 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))),
+                ..Default::default()
+            };
+            let _ = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let avail = ui.available_size();
+                    let out = egui::ScrollArea::vertical().show(ui, |ui| app.panel(ui));
+                    result = (out.content_size, avail);
+                });
+            });
+        }
+        result
+    }
+
+    fn check(name: &str, s: Settings) {
+        let (content, avail) = measure(s);
+        eprintln!("{name}: content {:.0}x{:.0}, window area {:.0}x{:.0}", content.x, content.y, avail.x, avail.y);
+        assert!(content.y <= avail.y, "{name}: panel is {:.0} tall but only {:.0} fits", content.y, avail.y);
+        assert!(content.x <= avail.x + 0.5, "{name}: panel is {:.0} wide but only {:.0} fits", content.x, avail.x);
+    }
+
+    #[test]
+    fn panel_fits_800x600() {
+        check("defaults", Settings::default());
+        check("anaglyph hint", Settings { anaglyph: 1, ..Default::default() });
+        check("3D off", Settings { stereo: false, fx: true, ..Default::default() });
     }
 }
